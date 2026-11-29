@@ -50,3 +50,13 @@
   max-width: none;
   width: 100%;
 }
+
+.cdx-simple-image__error {
+  padding: 12px;
+  border: 1px dashed #e57373;
+  border-radius: 4px;
+  color: #b71c1c;
+  background: #ffebee;
+  text-align: center;
+  font-size: 14px;
+}
