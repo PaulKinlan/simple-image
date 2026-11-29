@@ -1,5 +1,6 @@
 .idea/
 assets/
 src/
+tests/
 webpack.config.js
 yarn.lock

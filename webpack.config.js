@@ -1,3 +1,5 @@
+const path = require('path');
+
 module.exports = {
   entry: './src/index.js',
   module: {
@@ -8,8 +10,8 @@ module.exports = {
         use: [
           {
             loader: 'babel-loader',
-            query: {
-              presets: [ '@babel/preset-env' ],
+            options: {
+              presets: ['@babel/preset-env'],
             },
           },
         ]
@@ -24,10 +26,13 @@ module.exports = {
     ]
   },
   output: {
-    path: __dirname + '/dist',
+    path: path.resolve(__dirname, 'dist'),
     publicPath: '/',
     filename: 'bundle.js',
-    library: 'SimpleImage',
-    libraryTarget: 'umd'
+    library: {
+      name: 'SimpleImage',
+      type: 'umd'
+    },
+    globalObject: 'this'
   }
 };

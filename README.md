@@ -1,5 +1,4 @@
-Note: This is a fork of the SimpleImage repository. It adds in extra functionality such as a toolbar to add images (rather than just drag and drop) and uses blob URL's
-to improve memory usage.
+Note: This is a fork of the SimpleImage repository. It adds in extra functionality such as a file input toolbar to add images (rather than just drag and drop), previews local files using blob URLs in the editor for memory efficiency, and persists local images as self-contained `data:` URLs on save so saved blocks reload across sessions and work with HTML converters such as `editorjs-html`.
 
 # Simple Image Tool
 
@@ -95,4 +94,17 @@ This Tool has no config params
         "stretched" : true
     }
 }
+```
+
+## Rendering saved blocks with `editorjs-html`
+
+Local files selected or dropped into the editor are encoded as `data:` URLs when saved, while pasted image URLs are saved as-is. Configure `editorjs-html` using the same block key you registered in `EditorJS({ tools: { ... } })` (for example `image`):
+
+```javascript
+const edjsParser = editorJsHtml({
+  image: (block) => {
+    const { url, caption } = block.data;
+    return `<figure><img src="${url}" alt="${caption || ''}" />${caption ? `<figcaption>${caption}</figcaption>` : ''}</figure>`;
+  }
+});
 ```

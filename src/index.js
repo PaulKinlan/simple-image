@@ -24,7 +24,7 @@ class SimpleImage {
    *   config - user config for Tool
    *   api - Editor.js API
    */
-  constructor({ data, config, api }) {
+  constructor({ data = {}, config, api }) {
     /**
      * Editor.js API
      */
@@ -54,7 +54,8 @@ class SimpleImage {
        */
       wrapper: 'cdx-simple-image',
       imageHolder: 'cdx-simple-image__picture',
-      caption: 'cdx-simple-image__caption'
+      caption: 'cdx-simple-image__caption',
+      error: 'cdx-simple-image__error'
     };
 
     /**
@@ -64,13 +65,23 @@ class SimpleImage {
       wrapper: null,
       imageHolder: null,
       image: null,
-      caption: null
+      caption: null,
+      loader: null,
+      loadButton: null,
+      error: null
     };
+
+    /**
+     * Track temporary blob URL and async file conversion state
+     */
+    this._objectUrl = null;
+    this._pendingFileRead = null;
+    this._loadToken = 0;
 
     /**
      * Tool's initial data
      */
-    this.data = {
+    this._data = {
       url: data.url || '',
       caption: data.caption || '',
       withBorder: data.withBorder !== undefined ? data.withBorder : false,
@@ -115,7 +126,8 @@ class SimpleImage {
   render() {
     let wrapper = this._make('div', [this.CSS.baseClass, this.CSS.wrapper]),
       loadButton = this._make('input', [], {
-        type: 'file'
+        type: 'file',
+        accept: 'image/*'
       }),
       loader = this._make('div', this.CSS.loading),
       imageHolder = this._make('div', this.CSS.imageHolder),
@@ -136,42 +148,43 @@ class SimpleImage {
 
     image.onload = () => {
       wrapper.classList.remove(this.CSS.loading);
+      this._clearError();
       imageHolder.appendChild(image);
       wrapper.appendChild(imageHolder);
       wrapper.appendChild(caption);
-      loader.remove();
-
-      if (loadButton !== null) {
-        loadButton.remove();
-        loadButton = null;
-      }
-
-      this.nodes.loader = null;
+      this._removeLoader();
+      this._removeLoadButton();
       this._acceptTuneView();
     };
 
     image.onerror = (e) => {
-      // @todo use api.Notifies.show() to show error notification
+      wrapper.classList.remove(this.CSS.loading);
+      this._removeLoader();
+      this._showError('Failed to load image');
+
+      if (this.api && this.api.notifier && typeof this.api.notifier.show === 'function') {
+        this.api.notifier.show({
+          message: 'Failed to load an image',
+          style: 'error'
+        });
+      }
+
       console.log('Failed to load an image', e);
     };
 
     if (this.data.url) {
-      wrapper.appendChild(loader);
-      image.src = this.data.url;    }
-    else {
+      this._showLoader();
+      image.src = this.data.url;
+    } else {
       wrapper.appendChild(loadButton);
 
       loadButton.onchange = (e) => {
-        const file = e.target.files[0];
-        const url = URL.createObjectURL(file);
-        
-        this.data = {
-          url: url,
-          caption: file.name
-        };
-      
-        loadButton.remove();
-        loadButton = null;
+        const file = e.target.files && e.target.files[0];
+        if (!file) {
+          return;
+        }
+
+        this._loadFile(file);
       };
     }
 
@@ -182,19 +195,36 @@ class SimpleImage {
    * @public
    * Saving method
    * @param {Element} blockContent - Tool's wrapper
-   * @return {SimpleImageData}
+   * @return {SimpleImageData|Promise<SimpleImageData>}
    */
   save(blockContent) {
-    let image = blockContent.querySelector('img'),
-      caption = blockContent.querySelector('.' + this.CSS.input);
+    if (this._pendingFileRead) {
+      return this._pendingFileRead.then(() => this._buildSavedData(blockContent));
+    }
+
+    return this._buildSavedData(blockContent);
+  }
+
+  /**
+   * Build persisted image block payload without ephemeral blob: URLs
+   *
+   * @private
+   * @param {Element} blockContent - Tool's wrapper
+   * @return {SimpleImageData}
+   */
+  _buildSavedData(blockContent) {
+    let image = blockContent ? blockContent.querySelector('img') : null,
+      caption = blockContent ? blockContent.querySelector('.' + this.CSS.input) : null;
 
     if (!image) {
       return this.data;
     }
 
+    const url = (image.src && !image.src.startsWith('blob:')) ? image.src : this.data.url;
+
     return Object.assign(this.data, {
-      url: image.src,
-      caption: caption.innerHTML
+      url,
+      caption: caption ? caption.innerHTML : this.data.caption
     });
   }
 
@@ -220,7 +250,7 @@ class SimpleImage {
    */
   onPaste(event) {
     switch (event.type) {
-      case 'tag':
+      case 'tag': {
         const img = event.detail.data;
 
         this.data = {
@@ -228,26 +258,27 @@ class SimpleImage {
         };
 
         break;
+      }
 
-      case 'pattern':
+      case 'pattern': {
         const { data: text } = event.detail;
 
         this.data = {
           url: text,
         };
         break;
+      }
 
-      case 'file':
+      case 'file': {
         const { file } = event.detail;
-        this.data = {
-          url: URL.createObjectURL(file),
-          caption: file.name
-        };
+        if (file) {
+          this._loadFile(file);
+        }
         break;
+      }
     }
 
-    this.nodes.loadButton.remove();
-    this.nodes.loadButton = null;
+    this._removeLoadButton();
   }
 
   /**
@@ -264,9 +295,15 @@ class SimpleImage {
    * @param {SimpleImageData} data
    */
   set data(data) {
+    this._loadToken += 1;
+    this._pendingFileRead = null;
+    this._revokeObjectUrl();
+
     this._data = Object.assign({}, this.data, data);
 
-    if (this.nodes.image) {
+    if (this.nodes.image && this.data.url) {
+      this._clearError();
+      this._showLoader();
       this.nodes.image.src = this.data.url;
     }
 
@@ -283,7 +320,7 @@ class SimpleImage {
   static get pasteConfig() {
     return {
       patterns: {
-        image: /https?:\/\/\S+\.(gif|jpe?g|tiff|png)$/i
+        image: /https?:\/\/\S+\.(gif|jpe?g|tiff|png|webp|avif)(\?\S*)?$/i
       },
       tags: ['img'],
       files: {
@@ -318,8 +355,176 @@ class SimpleImage {
   };
 
   removed() {
-    if (this.data.url && this.data.url.startsWith('blob:')) {
+    this._revokeObjectUrl();
+    if (
+      this.data.url &&
+      this.data.url.startsWith('blob:') &&
+      typeof URL !== 'undefined' &&
+      typeof URL.revokeObjectURL === 'function'
+    ) {
       URL.revokeObjectURL(this.data.url);
+    }
+  }
+
+  /**
+   * Load a local File: preview via blob URL when available while encoding to a
+   * persistent data URL so saved Editor.js payloads survive reloads and HTML parsing.
+   *
+   * @private
+   * @param {File} file
+   */
+  _loadFile(file) {
+    const token = ++this._loadToken;
+    this._revokeObjectUrl();
+    this._clearError();
+    this._removeLoadButton();
+    this._showLoader();
+
+    const caption = file.name || this.data.caption || '';
+    this._data = Object.assign({}, this.data, { url: '', caption });
+    if (this.nodes.caption) {
+      this.nodes.caption.innerHTML = this._data.caption;
+    }
+
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        this._objectUrl = objectUrl;
+        if (this.nodes.image) {
+          this.nodes.image.src = objectUrl;
+        }
+      } catch {
+        this._objectUrl = null;
+      }
+    }
+
+    this._pendingFileRead = this._readFileAsDataUrl(file)
+      .then((dataUrl) => {
+        if (token !== this._loadToken) {
+          return;
+        }
+        this._data = Object.assign({}, this.data, {
+          url: dataUrl,
+          caption
+        });
+        if (!this._objectUrl && this.nodes.image) {
+          this.nodes.image.src = dataUrl;
+        }
+      })
+      .catch((error) => {
+        if (token !== this._loadToken) {
+          return;
+        }
+        this._removeLoader();
+        this._showError('Failed to read image file');
+        console.log('Failed to read image file', error);
+      })
+      .finally(() => {
+        if (token === this._loadToken) {
+          this._pendingFileRead = null;
+        }
+      });
+  }
+
+  /**
+   * Convert a File/Blob to a base64 data URL.
+   *
+   * @private
+   * @param {Blob} file
+   * @return {Promise<string>}
+   */
+  _readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (typeof FileReader === 'undefined') {
+        reject(new Error('FileReader is not available'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (event) => resolve(event.target.result);
+      reader.onerror = (event) => reject(event);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /**
+   * Revoke any active object URL created for live preview.
+   *
+   * @private
+   */
+  _revokeObjectUrl() {
+    if (this._objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(this._objectUrl);
+    }
+    this._objectUrl = null;
+  }
+
+  /**
+   * Show loading indicator inside wrapper when available.
+   *
+   * @private
+   */
+  _showLoader() {
+    if (!this.nodes.wrapper) {
+      return;
+    }
+    if (!this.nodes.loader) {
+      this.nodes.loader = this._make('div', this.CSS.loading);
+    }
+    if (!this.nodes.loader.parentNode) {
+      this.nodes.wrapper.appendChild(this.nodes.loader);
+    }
+  }
+
+  /**
+   * Remove loading indicator if present.
+   *
+   * @private
+   */
+  _removeLoader() {
+    if (this.nodes.loader) {
+      this.nodes.loader.remove();
+      this.nodes.loader = null;
+    }
+  }
+
+  /**
+   * Remove file picker input if present.
+   *
+   * @private
+   */
+  _removeLoadButton() {
+    if (this.nodes.loadButton) {
+      this.nodes.loadButton.remove();
+      this.nodes.loadButton = null;
+    }
+  }
+
+  /**
+   * Render non-blocking error message inside wrapper.
+   *
+   * @private
+   * @param {string} message
+   */
+  _showError(message) {
+    if (!this.nodes.wrapper || this.nodes.error) {
+      return;
+    }
+    const errorEl = this._make('div', this.CSS.error, {
+      textContent: message
+    });
+    this.nodes.error = errorEl;
+    this.nodes.wrapper.appendChild(errorEl);
+  }
+
+  /**
+   * Clear error message if displayed.
+   *
+   * @private
+   */
+  _clearError() {
+    if (this.nodes.error) {
+      this.nodes.error.remove();
+      this.nodes.error = null;
     }
   }
   
